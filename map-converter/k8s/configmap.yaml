@@ -1,0 +1,32 @@
+# Non-secret configuration shared by every map-converter Job.
+#
+# AWS credentials are NOT stored here – create them as a Secret instead:
+#   kubectl -n navigation create secret generic aws-credentials \
+#     --from-literal=AWS_ACCESS_KEY_ID=... \
+#     --from-literal=AWS_SECRET_ACCESS_KEY=...
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: map-converter-config
+  namespace: navigation
+data:
+  # Injected as environment variables via envFrom.
+  CONVERTER_S3_BUCKET: "<REPLACE: your bucket name>"
+  CONVERTER_AWS_REGION: "us-east-1"
+  CONVERTER_S3_OUTPUT_PREFIX: "maps/"
+---
+# One region per line. Mounted as a file into the Indexed Job; the Pod with
+# JOB_COMPLETION_INDEX=i converts the region on line i (0-based).
+# Every region needs s3://<bucket>/raw/<region>.osm (see scripts/fetch-osm.sh --upload).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: map-converter-regions
+  namespace: navigation
+data:
+  regions.txt: |
+    lower-manhattan
+    sf-downtown
+    seattle-downtown
+    boston-downtown

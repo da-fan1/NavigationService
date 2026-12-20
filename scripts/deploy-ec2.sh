@@ -11,10 +11,11 @@
 #   • The OSM source file is already on the instance (e.g. on an EBS volume
 #     or downloaded from S3 with `aws s3 cp`).
 #
-# IAM Instance Profile – minimum S3 policy required:
+# IAM Instance Profile – minimum S3 policy required
+# (HeadBucket is authorised by s3:ListBucket; there is no "s3:HeadBucket" action):
 #   {
 #     "Effect": "Allow",
-#     "Action": ["s3:PutObject", "s3:HeadBucket"],
+#     "Action": ["s3:ListBucket", "s3:PutObject"],
 #     "Resource": [
 #       "arn:aws:s3:::YOUR_BUCKET_NAME",
 #       "arn:aws:s3:::YOUR_BUCKET_NAME/*"
@@ -74,7 +75,11 @@ echo "  Region name  : ${CONVERTER_REGION_NAME}"
 echo "  OSM file     : ${OSM_FILE_HOST_PATH}"
 echo "  S3 target    : s3://${CONVERTER_S3_BUCKET}/${CONVERTER_S3_OUTPUT_PREFIX}${CONVERTER_REGION_NAME}.pb"
 echo "  AWS region   : ${CONVERTER_AWS_REGION}"
-echo "  Credentials  : IAM Instance Profile (no static keys needed)"
+if [[ -n "${AWS_ACCESS_KEY_ID:-}" ]]; then
+  echo "  Credentials  : AWS_ACCESS_KEY_ID from this shell"
+else
+  echo "  Credentials  : IAM Instance Profile (no static keys needed)"
+fi
 echo ""
 
 # ── Install Docker if missing ─────────────────────────────────────────────────
@@ -87,33 +92,26 @@ fi
 
 docker info > /dev/null 2>&1 || { echo "ERROR: Docker daemon not running."; exit 1; }
 
+COMPOSE_FILE="${REPO_ROOT}/map-converter/docker-compose.yml"
+# Used by docker-compose.yml for the volume mount.
+export OSM_FILE_HOST_PATH="$(cd "$(dirname "${OSM_FILE_HOST_PATH}")" && pwd)/$(basename "${OSM_FILE_HOST_PATH}")"
+
 # ── Build the image ───────────────────────────────────────────────────────────
 echo "Building Docker image (this takes ~2 min on first run)…"
-docker compose \
-  -f "${REPO_ROOT}/map-converter/docker-compose.prod.yml" \
-  build map-converter
-
-# ── Write a temporary .env for this run ──────────────────────────────────────
-# On EC2 with an Instance Profile, AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
-# are intentionally omitted — the SDK fetches temporary credentials from IMDS.
-ENV_FILE="$(mktemp)"
-trap 'rm -f "${ENV_FILE}"' EXIT
-
-cat > "${ENV_FILE}" <<EOF
-CONVERTER_REGION_NAME=${CONVERTER_REGION_NAME}
-OSM_FILE_HOST_PATH=${OSM_FILE_HOST_PATH}
-CONVERTER_S3_BUCKET=${CONVERTER_S3_BUCKET}
-CONVERTER_S3_OUTPUT_PREFIX=${CONVERTER_S3_OUTPUT_PREFIX}
-CONVERTER_AWS_REGION=${CONVERTER_AWS_REGION}
-CONVERTER_S3_ENDPOINT_URL=
-EOF
+docker compose -f "${COMPOSE_FILE}" build map-converter
 
 # ── Run the converter ─────────────────────────────────────────────────────────
+# On EC2 with an Instance Profile no AWS keys are passed — the SDK fetches
+# temporary credentials from IMDS. `-e NAME` (without a value) forwards a
+# variable only if it is set in this shell, so exported keys still work elsewhere.
 echo "Running converter…"
-docker compose \
-  -f "${REPO_ROOT}/map-converter/docker-compose.prod.yml" \
-  --env-file "${ENV_FILE}" \
-  run --rm map-converter
+docker compose -f "${COMPOSE_FILE}" run --rm \
+  -e CONVERTER_REGION_NAME="${CONVERTER_REGION_NAME}" \
+  -e CONVERTER_S3_BUCKET="${CONVERTER_S3_BUCKET}" \
+  -e CONVERTER_S3_OUTPUT_PREFIX="${CONVERTER_S3_OUTPUT_PREFIX}" \
+  -e CONVERTER_AWS_REGION="${CONVERTER_AWS_REGION}" \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN \
+  map-converter
 
 echo ""
 echo "✓ Conversion complete."

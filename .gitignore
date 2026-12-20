@@ -18,5 +18,9 @@ target/generated-sources/
 # macOS
 .DS_Store
 
-# Application data
+# Application data (OSM downloads from scripts/fetch-osm.sh)
 data/
+
+# Generated GeoJSON (keep only the committed reference output)
+output/*
+!output/navigation-graph.geojson
