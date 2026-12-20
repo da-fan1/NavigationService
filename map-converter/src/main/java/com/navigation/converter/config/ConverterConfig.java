@@ -13,7 +13,8 @@ import org.springframework.validation.annotation.Validated;
  * {@code UPPER_SNAKE_CASE} → {@code lower.kebab.case}):
  *
  * <pre>
- * CONVERTER_REGION_NAME        → converter.region-name
+ * CONVERTER_REGION_NAME        → converter.region-name        (single-region mode)
+ * CONVERTER_REGIONS_FILE       → converter.regions-file       (Indexed Job mode)
  * CONVERTER_OSM_INPUT_PATH     → converter.osm-input-path
  * CONVERTER_S3_BUCKET          → converter.s3-bucket
  * CONVERTER_S3_OUTPUT_PREFIX   → converter.s3-output-prefix   (default: maps/)
@@ -21,32 +22,29 @@ import org.springframework.validation.annotation.Validated;
  * CONVERTER_S3_ENDPOINT_URL    → converter.s3-endpoint-url    (optional)
  * </pre>
  *
- * <p>Example Kubernetes Job manifest snippet:
- * <pre>{@code
- * env:
- *   - name: CONVERTER_REGION_NAME
- *     value: "lower-manhattan"
- *   - name: CONVERTER_OSM_INPUT_PATH
- *     value: "/data/lower-manhattan.osm.pbf"
- *   - name: CONVERTER_S3_BUCKET
- *     valueFrom:
- *       secretKeyRef:
- *         name: navigation-s3-secret
- *         key: bucket
- * }</pre>
+ * <p>Exactly one of {@code CONVERTER_REGION_NAME} / {@code CONVERTER_REGIONS_FILE}
+ * is expected; see {@link com.navigation.converter.task.RegionResolver}.
  */
 @Validated
 @ConfigurationProperties(prefix = "converter")
 public class ConverterConfig {
 
-    /** Human-readable name for the region being processed (used as S3 object key). */
-    @NotBlank
+    /**
+     * Name of the region being processed (used in the S3 object key).
+     * Leave empty when {@link #regionsFile} is used.
+     */
     private String regionName;
 
     /**
-     * Absolute path to the input OSM file inside the container.
-     * Typically provided via a mounted volume (PersistentVolumeClaim or emptyDir
-     * populated by an init container).
+     * Path to a file with one region name per line. Used by Kubernetes Indexed
+     * Jobs, where each Pod picks the line matching its {@code JOB_COMPLETION_INDEX}.
+     */
+    private String regionsFile;
+
+    /**
+     * Location of the input OSM XML file: a path inside the container
+     * (e.g. {@code /data/input.osm}) or an S3 URI (e.g. {@code s3://bucket/raw/{region}.osm}).
+     * The placeholder {@code {region}} is replaced with the resolved region name.
      */
     @NotBlank
     private String osmInputPath;
@@ -79,23 +77,32 @@ public class ConverterConfig {
 
     /**
      * The versioned S3 object key for one conversion run:
-     * {@code <s3OutputPrefix><regionName>/<yyyyMMdd'T'HHmmss'Z'>.pb}
+     * {@code <s3OutputPrefix><region>/<yyyyMMdd'T'HHmmss'Z'>.pb}
      *
      * <p>Every run writes a new object, so all previously produced graphs are
      * kept. The UTC timestamp sorts lexicographically, so the latest version
-     * of a region is simply the last key under {@code <prefix><regionName>/}.
+     * of a region is simply the last key under {@code <prefix><region>/}.
      *
+     * @param region                resolved region name (see {@link com.navigation.converter.task.RegionResolver})
      * @param createdAtEpochSeconds build time of the graph (seconds since epoch)
      */
-    public String s3OutputKey(long createdAtEpochSeconds) {
+    public String s3OutputKey(String region, long createdAtEpochSeconds) {
         String version = VERSION_FORMAT.format(java.time.Instant.ofEpochSecond(createdAtEpochSeconds));
-        return s3OutputPrefix + regionName + "/" + version + ".pb";
+        return s3OutputPrefix + region + "/" + version + ".pb";
+    }
+
+    /** The S3 prefix under which all versions of a region are stored: {@code <s3OutputPrefix><region>/}. */
+    public String s3RegionPrefix(String region) {
+        return s3OutputPrefix + region + "/";
     }
 
     // ── Accessors ─────────────────────────────────────────────────────────────
 
     public String getRegionName() { return regionName; }
     public void setRegionName(String regionName) { this.regionName = regionName; }
+
+    public String getRegionsFile() { return regionsFile; }
+    public void setRegionsFile(String regionsFile) { this.regionsFile = regionsFile; }
 
     public String getOsmInputPath() { return osmInputPath; }
     public void setOsmInputPath(String osmInputPath) { this.osmInputPath = osmInputPath; }

@@ -1,0 +1,67 @@
+# Kubernetes Job: convert ONE region whose .osm file lives on the minikube node.
+#
+# Prerequisites (see README, Milestone 3 / Step 1):
+#   minikube cp data/lower-manhattan.osm /data/osm/lower-manhattan.osm
+#   minikube image build -t map-converter:latest -f map-converter/Dockerfile .
+#   kubectl apply -f map-converter/k8s/namespace.yaml -f map-converter/k8s/configmap.yaml
+#   kubectl -n navigation create secret generic aws-credentials ...
+#
+# Run / inspect / clean up:
+#   kubectl apply -f map-converter/k8s/job-single.yaml
+#   kubectl -n navigation logs -f job/map-converter-lower-manhattan
+#   kubectl -n navigation delete job map-converter-lower-manhattan
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: map-converter-lower-manhattan
+  namespace: navigation
+  labels:
+    app: map-converter
+    region: lower-manhattan
+spec:
+  # Retry up to 2 times on non-zero exit codes (each retry is a new Pod).
+  backoffLimit: 2
+  # Delete the finished Job (and its Pods) after 1 hour.
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: map-converter
+        region: lower-manhattan
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: map-converter
+          image: map-converter:latest
+          # The image is built inside minikube, not pulled from a registry.
+          # (":latest" would otherwise default to imagePullPolicy: Always.)
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          envFrom:
+            - configMapRef:
+                name: map-converter-config
+            - secretRef:
+                name: aws-credentials
+          env:
+            - name: CONVERTER_REGION_NAME
+              value: "lower-manhattan"
+            - name: CONVERTER_OSM_INPUT_PATH
+              value: "/data/osm/lower-manhattan.osm"
+          volumeMounts:
+            - name: osm-data
+              mountPath: /data/osm
+              readOnly: true
+      volumes:
+        # A directory on the minikube node. Fine for a single-node dev cluster;
+        # on a real multi-node cluster use S3 input instead (see job-indexed.yaml).
+        - name: osm-data
+          hostPath:
+            path: /data/osm
+            type: Directory

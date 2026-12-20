@@ -12,6 +12,9 @@ import software.amazon.awssdk.core.exception.SdkException;
  * Uploads serialised {@link com.navigation.proto.NavigationGraph} bytes to
  * Amazon S3.
  *
+ * <p>Required IAM permissions: {@code s3:PutObject} on the output keys and
+ * {@code s3:ListBucket} on the bucket (HeadBucket is authorised by
+ * {@code s3:ListBucket}; there is no separate "s3:HeadBucket" IAM action).
  */
 @Component
 public class S3Uploader {
@@ -33,7 +36,7 @@ public class S3Uploader {
      * Upload raw bytes to S3 as a single synchronous PUT request.
      *
      * @param bucket  destination S3 bucket name
-     * @param key     destination object key (e.g. {@code maps/lower-manhattan.pb})
+     * @param key     destination object key (e.g. {@code maps/lower-manhattan/20260101T000000Z.pb})
      * @param payload serialised protobuf bytes to upload
      * @throws S3UploadException if the upload fails
      */

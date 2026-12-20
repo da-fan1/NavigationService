@@ -1,0 +1,64 @@
+# Kubernetes Indexed Job: convert EVERY region in the map-converter-regions
+# ConfigMap in parallel, one Pod per region.
+#
+# Each Pod receives JOB_COMPLETION_INDEX (0, 1, 2, …) from Kubernetes,
+# RegionResolver maps it to a line of regions.txt, and OsmInputFetcher
+# downloads s3://<bucket>/raw/<region>.osm before converting it.
+#
+# Run / inspect / clean up:
+#   kubectl apply -f map-converter/k8s/job-indexed.yaml
+#   kubectl -n navigation get pods -l job-name=map-converter-cities -w
+#   kubectl -n navigation logs -l job-name=map-converter-cities --prefix
+#   kubectl -n navigation delete job map-converter-cities
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: map-converter-cities
+  namespace: navigation
+  labels:
+    app: map-converter
+spec:
+  # ── Milestone 3 TODO: turn this into an Indexed Job ─────────────────────────
+  # Add the following fields (see the Kubernetes docs on "Indexed Jobs"):
+  #   completionMode       – "Indexed", so every Pod gets a JOB_COMPLETION_INDEX
+  #   completions          – how many indexes exist (= number of lines in regions.txt)
+  #   parallelism          – how many Pods may run at the same time
+  #   backoffLimitPerIndex – retries per region, so one bad city does not
+  #                          use up the retry budget of the others
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: map-converter
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: map-converter
+          image: map-converter:latest
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "250m"
+              memory: "512Mi"
+            limits:
+              cpu: "1"
+              memory: "1Gi"
+          envFrom:
+            - configMapRef:
+                name: map-converter-config
+            - secretRef:
+                name: aws-credentials
+          env:
+            # CONVERTER_REGION_NAME is intentionally NOT set: the region comes
+            # from regions.txt + JOB_COMPLETION_INDEX (see RegionResolver).
+            - name: CONVERTER_REGIONS_FILE
+              value: "/config/regions.txt"
+            # $(VAR) expands variables defined earlier (including envFrom);
+            # {region} is replaced by the converter itself.
+            - name: CONVERTER_OSM_INPUT_PATH
+              value: "s3://$(CONVERTER_S3_BUCKET)/raw/{region}.osm"
+          # ── Milestone 3 TODO: mount the regions file ────────────────────────
+          # Mount the "map-converter-regions" ConfigMap so that the file
+          # /config/regions.txt exists inside the container
+          # (a volumeMount here + a configMap volume under spec.template.spec.volumes).

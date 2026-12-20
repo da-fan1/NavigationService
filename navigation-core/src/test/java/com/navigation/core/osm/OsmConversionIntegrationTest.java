@@ -21,9 +21,12 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p><b>How to run:</b>
  * <pre>{@code
- * # From repo root:
- * mvn -pl navigation-core test -Dtest=OsmConversionIntegrationTest \
- *     -Dosm.integration.test=true
+ * # From repo root (after ./scripts/fetch-osm.sh lower-manhattan):
+ * ./scripts/run-tests.sh --all
+ *
+ * # Another file:
+ * ./mvnw -pl navigation-core test -Dtest=OsmConversionIntegrationTest \
+ *     -Dosm.integration.test=true -Dosm.file=/abs/path/to/city.osm
  * }</pre>
  *
  * <p>The test is skipped unless the system property {@code osm.integration.test=true}
@@ -33,8 +36,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @EnabledIfSystemProperty(named = "osm.integration.test", matches = "true")
 class OsmConversionIntegrationTest {
 
-    /** Adjust this path if you move the OSM file. */
-    private static final Path OSM_FILE = Path.of("<path to OSM map>");
+    /** Relative paths are resolved from the navigation-core/ module directory. */
+    private static final Path OSM_FILE =
+            Path.of(System.getProperty("osm.file", "../data/lower-manhattan.osm"));
 
     @Test
     void convertManhattanMap_printsStats() throws Exception {
