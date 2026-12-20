@@ -19,6 +19,27 @@ pieces are left as exercises marked `TODO` in the code.
 | [Bonus – Amazon EKS](#bonus--run-the-indexed-job-on-amazon-eks) | Your own EKS cluster | Same Job, on AWS, without static keys |
 | [M4 – Routing (preview)](#milestone-4-preview--navigation-service) | Dijkstra / A* in `navigation-service` | Coming next |
 
+## End goal
+
+After M1–M3, converting every city into a `NavigationGraph` is a handful of
+commands against a running minikube cluster:
+
+```bash
+./scripts/fetch-osm.sh --upload "s3://$BUCKET/raw/"                      # 1. raw OSM per city → S3
+minikube image build -t map-converter:latest -f map-converter/Dockerfile .   # 2. image inside the cluster
+kubectl apply -f map-converter/k8s/namespace.yaml \
+              -f map-converter/k8s/configmap.yaml                         # 3. bucket + list of cities
+kubectl -n navigation create secret generic aws-credentials \
+  --from-literal=AWS_ACCESS_KEY_ID=… --from-literal=AWS_SECRET_ACCESS_KEY=…
+kubectl apply -f map-converter/k8s/job-indexed.yaml                       # 4. one Pod per city, in parallel
+kubectl -n navigation wait --for=condition=complete job/map-converter-cities --timeout=15m
+aws s3 ls "s3://$BUCKET/maps/"                                            # one <city>.pb per city
+```
+
+The one-time setup behind these commands (the S3 bucket, the IAM user and the
+`CONVERTER_S3_BUCKET` value in `configmap.yaml`) is done in M2 and M3, Step 2.
+See [Run it again / add a city](#run-it-again--add-a-city) for re-runs.
+
 ---
 
 ## Repository layout
@@ -479,6 +500,27 @@ Experiments:
   shows which index failed.
 - Set `completions` larger than the number of regions – what error does
   `RegionResolver` report?
+
+### Run it again / add a city
+
+A finished Job never runs again, so re-converting means re-creating it. Each run
+overwrites `maps/<city>.pb`.
+
+```bash
+kubectl -n navigation delete job map-converter-cities --ignore-not-found
+kubectl apply -f map-converter/k8s/job-indexed.yaml
+```
+
+To add a city:
+
+1. add its bounding box to `city_bbox()` in `scripts/fetch-osm.sh` and run
+   `./scripts/fetch-osm.sh --upload "s3://$BUCKET/raw/"` (cities already in `data/` are not downloaded again);
+2. add the name to `regions.txt` in `configmap.yaml` and re-apply the ConfigMap;
+3. set `completions` in `job-indexed.yaml` to the new number of regions – it is
+   not derived from `regions.txt` automatically;
+4. re-create the Job as above.
+
+If you changed converter code, re-run `minikube image build …` first.
 
 ### Clean up
 
