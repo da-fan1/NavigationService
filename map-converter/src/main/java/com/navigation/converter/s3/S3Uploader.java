@@ -12,6 +12,11 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
  * Uploads serialised {@link com.navigation.proto.NavigationGraph} bytes to
  * Amazon S3.
  *
+ * <p><b>Milestone 2 TODO</b>: implement {@link #upload} and {@link #verifyBucketAccess}.
+ *
+ * <p>Required IAM permissions: {@code s3:PutObject} on the output keys and
+ * {@code s3:ListBucket} on the bucket (HeadBucket is authorised by
+ * {@code s3:ListBucket}; there is no separate "s3:HeadBucket" IAM action).
  */
 @Component
 public class S3Uploader {
@@ -38,7 +43,7 @@ public class S3Uploader {
      * @throws S3UploadException if the upload fails
      */
     public void upload(String bucket, String key, byte[] payload) {
-        // Milestone 1 TODO: implement S3 upload.
+        // Milestone 2 TODO: implement S3 upload.
         //
         // Skeleton to get you started:
         //
@@ -60,7 +65,7 @@ public class S3Uploader {
         //   }
 
         throw new UnsupportedOperationException(
-                "Milestone 1 TODO: implement S3Uploader.upload() – see the Javadoc for guidance");
+                "Milestone 2 TODO: implement S3Uploader.upload() – see the Javadoc for guidance");
     }
 
     /**
@@ -71,7 +76,7 @@ public class S3Uploader {
      * @throws S3UploadException if the bucket is not accessible
      */
     public void verifyBucketAccess(String bucket) {
-        // Milestone 1 TODO: implement bucket preflight check.
+        // Milestone 2 TODO: implement bucket preflight check.
         //
         // Skeleton:
         //

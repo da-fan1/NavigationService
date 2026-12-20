@@ -1,0 +1,5 @@
+# Shell scripts must keep LF endings (they also run inside Linux containers / WSL).
+*.sh   text eol=lf
+mvnw   text eol=lf
+# Windows batch files need CRLF.
+*.cmd  text eol=crlf

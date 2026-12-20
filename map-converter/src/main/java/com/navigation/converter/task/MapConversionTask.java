@@ -2,6 +2,7 @@ package com.navigation.converter.task;
 
 import com.navigation.converter.config.ConverterConfig;
 import com.navigation.converter.osm.OsmConversionException;
+import com.navigation.converter.osm.OsmInputFetcher;
 import com.navigation.converter.osm.OsmToGraphConverter;
 import com.navigation.proto.NavigationGraph;
 import com.navigation.converter.s3.S3Uploader;
@@ -15,10 +16,11 @@ import java.nio.file.Path;
  * Orchestrates the full map conversion pipeline for a single OSM region:
  *
  * <pre>
- *   1. Validate input  →  OSM file exists and is readable
+ *   0. Resolve region  →  CONVERTER_REGION_NAME, or regions file + JOB_COMPLETION_INDEX
+ *   1. Fetch input     →  local path as-is, or download s3://… to a temp file
  *   2. Convert         →  OSM file → NavigationGraph (protobuf)
  *   3. Serialise       →  NavigationGraph → raw bytes
- *   4. Upload          →  bytes → S3 object at s3://{bucket}/{key}
+ *   4. Upload          →  bytes → S3 object at s3://{bucket}/{prefix}{region}.pb
  * </pre>
  *
  * <p>This class is deliberately kept thin – each step is delegated to a
@@ -38,16 +40,22 @@ public class MapConversionTask {
 
     private static final Logger log = LoggerFactory.getLogger(MapConversionTask.class);
 
-    private final ConverterConfig    config;
+    private final ConverterConfig     config;
+    private final RegionResolver      regionResolver;
+    private final OsmInputFetcher     inputFetcher;
     private final OsmToGraphConverter osmConverter;
     private final S3Uploader          s3Uploader;
 
     public MapConversionTask(ConverterConfig config,
+                             RegionResolver regionResolver,
+                             OsmInputFetcher inputFetcher,
                              OsmToGraphConverter osmConverter,
                              S3Uploader s3Uploader) {
-        this.config       = config;
-        this.osmConverter  = osmConverter;
-        this.s3Uploader    = s3Uploader;
+        this.config         = config;
+        this.regionResolver = regionResolver;
+        this.inputFetcher   = inputFetcher;
+        this.osmConverter   = osmConverter;
+        this.s3Uploader     = s3Uploader;
     }
 
     /**
@@ -58,28 +66,29 @@ public class MapConversionTask {
      * @throws S3Uploader.S3UploadException if the S3 upload fails
      */
     public void run() {
-        log.info("=== Map Conversion Task starting ===");
-        log.info("  region       : {}", config.getRegionName());
-        log.info("  input file   : {}", config.getOsmInputPath());
-        log.info("  s3 target    : s3://{}/{}", config.getS3Bucket(), config.s3OutputKey());
+        // ── Phase 0: resolve region + preflight checks ────────────────────────
+        String region    = regionResolver.resolve();
+        String outputKey = config.s3OutputKey(region);
 
-        // ── Phase 0: preflight checks ─────────────────────────────────────────
+        log.info("=== Map Conversion Task starting ===");
+        log.info("  region       : {}", region);
+        log.info("  input        : {}", config.getOsmInputPath().replace("{region}", region));
+        log.info("  s3 target    : s3://{}/{}", config.getS3Bucket(), outputKey);
+
         s3Uploader.verifyBucketAccess(config.getS3Bucket());
 
-        // ── Phase 1: convert OSM → NavigationGraph ────────────────────────────
-        Path osmFile = Path.of(config.getOsmInputPath());
-        NavigationGraph graph = osmConverter.convert(osmFile, config.getRegionName());
+        // ── Phase 1: fetch input + convert OSM → NavigationGraph ──────────────
+        Path osmFile = inputFetcher.fetch(config.getOsmInputPath(), region);
+        NavigationGraph graph = osmConverter.convert(osmFile, region);
 
         logGraphStats(graph);
 
         // ── Phase 2: serialise to protobuf bytes ──────────────────────────────
-        // TODO: NavigationGraph.toByteArray() is already implemented by protobuf.
-        //   Replace the stub below once OsmToGraphConverter is fully implemented.
         byte[] graphBytes = graph.toByteArray();
         log.info("Serialised NavigationGraph: {} bytes", graphBytes.length);
 
         // ── Phase 3: upload to S3 ─────────────────────────────────────────────
-        s3Uploader.upload(config.getS3Bucket(), config.s3OutputKey(), graphBytes);
+        s3Uploader.upload(config.getS3Bucket(), outputKey, graphBytes);
 
         log.info("=== Map Conversion Task completed successfully ===");
     }
