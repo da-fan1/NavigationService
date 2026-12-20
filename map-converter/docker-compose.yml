@@ -2,28 +2,25 @@ services:
 
   # ── Map Converter Task ─────────────────────────────────────────────────────
   #
-  # Build:  docker compose -f map-converter/docker-compose.yml build map-converter
+  # Setup:  cp map-converter/.env.example map-converter/.env   # then fill it in
+  # Build:  docker compose -f map-converter/docker-compose.yml build
   # Run:    docker compose -f map-converter/docker-compose.yml run --rm map-converter
+  #
+  # Values come from map-converter/.env (local runs) or from the shell
+  # environment / `run -e` flags (scripts/deploy-ec2.sh).
   #
   map-converter:
     build:
       # Context is the repo root so Docker can access all Maven modules.
       context: ..
       dockerfile: map-converter/Dockerfile
+    image: map-converter:latest
+    env_file:
+      - path: .env
+        required: false
     environment:
-      # ── Required ──────────────────────────────────────────────────────────
-      CONVERTER_REGION_NAME: "lower-manhattan"
-      CONVERTER_OSM_INPUT_PATH: "/data/lower-manhattan.osm"
-
-      # ── S3 target (used once S3Uploader is implemented) ───────────────────
-      CONVERTER_S3_BUCKET: "navigation-maps"
-      CONVERTER_S3_OUTPUT_PREFIX: "maps/"
-      CONVERTER_AWS_REGION: "us-east-1"
-
-      CONVERTER_S3_ENDPOINT_URL: ""
-
+      CONVERTER_OSM_INPUT_PATH: /data/input.osm
     volumes:
-      # Mount the OSM source file into the container.
-      - <path to OSM map>:/data/lower-manhattan.osm:ro
-
+      # Relative paths are resolved from the map-converter/ directory.
+      - ${OSM_FILE_HOST_PATH:?Set OSM_FILE_HOST_PATH in map-converter/.env}:/data/input.osm:ro
     restart: "no"   # run-once job semantics

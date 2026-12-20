@@ -7,8 +7,14 @@ import com.navigation.proto.NavigationGraph;
 import com.navigation.proto.NavigationNode;
 import com.navigation.proto.RoadType;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Converts a flat list of {@link OsmElement}s into a routable
@@ -76,42 +82,149 @@ public class OsmGraphBuilder {
      * @return the constructed navigation graph
      */
     public NavigationGraph build(List<OsmElement> elements, String regionName) {
-        // Milestone 1 TODO: Implement the OSM → NavigationGraph conversion.
-        //
-        // Follow the eight-step algorithm described in the class Javadoc above.
-        //
-        // Protobuf builder pattern quick reference:
-        //
-        //   NavigationNode node = NavigationNode.newBuilder()
-        //       .setId(osmNodeId)
-        //       .setPosition(GeoPoint.newBuilder()
-        //           .setLatitude(lat)
-        //           .setLongitude(lon)
-        //           .build())
-        //       .setJunction(true)
-        //       .build();
-        //
-        //   NavigationEdge edge = NavigationEdge.newBuilder()
-        //       .setId(edgeId)
-        //       .setFromNodeId(fromId)
-        //       .setToNodeId(toId)
-        //       .setDistanceMeters(distanceMeters)
-        //       .setRoadType(toRoadType(tags.get("highway")))
-        //       .setName(tags.getOrDefault("name", ""))
-        //       .setMaxSpeedKmh(parseMaxSpeedKmh(tags.get("maxspeed")))
-        //       .addAllShape(intermediateGeoPoints)   // non-junction nodes between from and to
-        //       .build();
-        //
-        //   NavigationGraph graph = NavigationGraph.newBuilder()
-        //       .setRegionName(regionName)
-        //       .setCreatedAtEpoch(System.currentTimeMillis() / 1000)
-        //       .setBoundingBox(bbox)
-        //       .addAllNodes(nodes)
-        //       .addAllEdges(edges)
-        //       .build();
+        // ── Step 1: index nodes by id ─────────────────────────────────────────
+        Map<Long, OsmElement.Node> nodeIndex = new HashMap<>();
+        for (OsmElement e : elements) {
+            if (e instanceof OsmElement.Node n) {
+                nodeIndex.put(n.id(), n);
+            }
+        }
 
-        throw new UnsupportedOperationException(
-                "TODO: implement OsmGraphBuilder.build() – see the class Javadoc for guidance");
+        // ── Step 2: keep routable ways; drop refs to nodes missing from the extract
+        //   (OSM bbox exports can cut a way off at the border).
+        record RoutableWay(Map<String, String> tags, List<Long> refs) {}
+        List<RoutableWay> ways = new ArrayList<>();
+        for (OsmElement e : elements) {
+            if (e instanceof OsmElement.Way w && isRoutable(w.tags())) {
+                List<Long> refs = new ArrayList<>(w.nodeRefs().size());
+                for (Long ref : w.nodeRefs()) {
+                    if (nodeIndex.containsKey(ref)) refs.add(ref);
+                }
+                if (refs.size() >= 2) {
+                    ways.add(new RoutableWay(w.tags(), refs));
+                }
+            }
+        }
+
+        // ── Step 3: detect graph vertices ─────────────────────────────────────
+        //   a) referenced by ≥ 2 ways (or twice by one way) → intersection
+        //   b) first / last node of a way                   → endpoint
+        Map<Long, Integer> refCount = new HashMap<>();
+        Set<Long> vertices = new HashSet<>();
+        for (RoutableWay w : ways) {
+            List<Long> refs = w.refs();
+            for (Long ref : refs) refCount.merge(ref, 1, Integer::sum);
+            vertices.add(refs.get(0));
+            vertices.add(refs.get(refs.size() - 1));
+        }
+        refCount.forEach((id, count) -> { if (count >= 2) vertices.add(id); });
+
+        // ── Steps 4 & 5: split ways at vertices, emit directed edges ──────────
+        List<NavigationEdge> edges = new ArrayList<>();
+        Map<Long, Integer> degree = new LinkedHashMap<>(); // insertion order = stable node order
+        long nextEdgeId = 0;
+
+        for (RoutableWay w : ways) {
+            Map<String, String> tags = w.tags();
+            List<Long> refs = w.refs();
+            boolean oneWay   = isOneWay(tags);
+            boolean reversed = isOneWayReversed(tags);
+
+            int segStart = 0;
+            for (int i = 1; i < refs.size(); i++) {
+                if (!vertices.contains(refs.get(i))) continue;
+
+                List<Long> segment = refs.subList(segStart, i + 1);
+                segStart = i;
+
+                long fromId = segment.get(0);
+                long toId   = segment.get(segment.size() - 1);
+                double dist = polylineLength(segment, nodeIndex);
+                List<GeoPoint> shape = new ArrayList<>();
+                for (int k = 1; k < segment.size() - 1; k++) {
+                    shape.add(toGeoPoint(nodeIndex.get(segment.get(k))));
+                }
+
+                if (!oneWay || !reversed) {
+                    edges.add(buildEdge(nextEdgeId++, fromId, toId, dist, tags, shape));
+                    addDegree(degree, fromId, toId);
+                }
+                if (!oneWay || reversed) {
+                    List<GeoPoint> reversedShape = new ArrayList<>(shape);
+                    Collections.reverse(reversedShape);
+                    edges.add(buildEdge(nextEdgeId++, toId, fromId, dist, tags, reversedShape));
+                    addDegree(degree, toId, fromId);
+                }
+            }
+        }
+
+        // ── Step 6: build NavigationNodes for every vertex that has an edge ───
+        List<NavigationNode> nodes = new ArrayList<>(degree.size());
+        double minLat = Double.MAX_VALUE, maxLat = -Double.MAX_VALUE;
+        double minLon = Double.MAX_VALUE, maxLon = -Double.MAX_VALUE;
+        for (Map.Entry<Long, Integer> entry : degree.entrySet()) {
+            OsmElement.Node osm = nodeIndex.get(entry.getKey());
+            nodes.add(NavigationNode.newBuilder()
+                    .setId(osm.id())
+                    .setPosition(toGeoPoint(osm))
+                    .setJunction(entry.getValue() >= 3)
+                    .build());
+            // ── Step 7: bounding box ──────────────────────────────────────────
+            minLat = Math.min(minLat, osm.lat());
+            maxLat = Math.max(maxLat, osm.lat());
+            minLon = Math.min(minLon, osm.lon());
+            maxLon = Math.max(maxLon, osm.lon());
+        }
+
+        // ── Step 8: assemble ─────────────────────────────────────────────────
+        NavigationGraph.Builder graph = NavigationGraph.newBuilder()
+                .setRegionName(regionName)
+                .setCreatedAtEpoch(System.currentTimeMillis() / 1000)
+                .addAllNodes(nodes)
+                .addAllEdges(edges);
+        if (!nodes.isEmpty()) {
+            graph.setBoundingBox(BoundingBox.newBuilder()
+                    .setMinLat(minLat).setMaxLat(maxLat)
+                    .setMinLon(minLon).setMaxLon(maxLon)
+                    .build());
+        }
+        return graph.build();
+    }
+
+    // ── Private build helpers ─────────────────────────────────────────────────
+
+    private static NavigationEdge buildEdge(long id, long fromId, long toId, double dist,
+                                            Map<String, String> tags, List<GeoPoint> shape) {
+        return NavigationEdge.newBuilder()
+                .setId(id)
+                .setFromNodeId(fromId)
+                .setToNodeId(toId)
+                .setDistanceMeters(dist)
+                .setRoadType(toRoadType(tags.get("highway")))
+                .setName(tags.getOrDefault("name", ""))
+                .setMaxSpeedKmh(parseMaxSpeedKmh(tags.get("maxspeed")))
+                .addAllShape(shape)
+                .build();
+    }
+
+    private static void addDegree(Map<Long, Integer> degree, long fromId, long toId) {
+        degree.merge(fromId, 1, Integer::sum);
+        degree.merge(toId, 1, Integer::sum);
+    }
+
+    /** Length along the road (sum of every sub-segment), not the straight line. */
+    private static double polylineLength(List<Long> segment, Map<Long, OsmElement.Node> index) {
+        double total = 0;
+        for (int k = 1; k < segment.size(); k++) {
+            OsmElement.Node a = index.get(segment.get(k - 1));
+            OsmElement.Node b = index.get(segment.get(k));
+            total += haversineMeters(a.lat(), a.lon(), b.lat(), b.lon());
+        }
+        return total;
+    }
+
+    private static GeoPoint toGeoPoint(OsmElement.Node n) {
+        return GeoPoint.newBuilder().setLatitude(n.lat()).setLongitude(n.lon()).build();
     }
 
     // ── Provided helper methods ───────────────────────────────────────────────

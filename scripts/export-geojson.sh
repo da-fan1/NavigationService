@@ -9,11 +9,12 @@
 #   ./scripts/export-geojson.sh [INPUT_OSM] [OUTPUT_GEOJSON]
 #
 # Defaults:
-#   INPUT_OSM      <path to OSM map>
-#   OUTPUT_GEOJSON ./output/navigation-graph.geojson
+#   INPUT_OSM      ./data/lower-manhattan.osm   (download with scripts/fetch-osm.sh)
+#   OUTPUT_GEOJSON ./output/<input name>.geojson
 #
 # Examples:
 #   ./scripts/export-geojson.sh
+#   ./scripts/export-geojson.sh data/sf-downtown.osm
 #   ./scripts/export-geojson.sh /tmp/my-city.osm /tmp/my-city.geojson
 # ─────────────────────────────────────────────────────────────────────────────
 set -euo pipefail
@@ -21,8 +22,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-INPUT_OSM="${1:-<path to OSM map>}"
-OUTPUT_GEOJSON="${2:-${REPO_ROOT}/output/navigation-graph.geojson}"
+INPUT_OSM="${1:-${REPO_ROOT}/data/lower-manhattan.osm}"
+OUTPUT_GEOJSON="${2:-${REPO_ROOT}/output/$(basename "${INPUT_OSM}" .osm).geojson}"
 
 echo "════════════════════════════════════════"
 echo "  OSM → GeoJSON Exporter"
@@ -34,8 +35,14 @@ echo ""
 # ── Validate input ────────────────────────────────────────────────────────────
 if [ ! -f "${INPUT_OSM}" ]; then
   echo "ERROR: Input file not found: ${INPUT_OSM}" >&2
+  echo "       Download sample data first:  ./scripts/fetch-osm.sh" >&2
   exit 1
 fi
+
+# Maven runs from the repo root, so make both paths absolute.
+mkdir -p "$(dirname "${OUTPUT_GEOJSON}")"
+INPUT_OSM="$(cd "$(dirname "${INPUT_OSM}")" && pwd)/$(basename "${INPUT_OSM}")"
+OUTPUT_GEOJSON="$(cd "$(dirname "${OUTPUT_GEOJSON}")" && pwd)/$(basename "${OUTPUT_GEOJSON}")"
 
 # ── Find mvn ─────────────────────────────────────────────────────────────────
 MVN="${REPO_ROOT}/mvnw"
@@ -52,16 +59,13 @@ echo "Building navigation-core…"
 "${MVN}" -pl navigation-core -am install -DskipTests -q \
   -f "${REPO_ROOT}/pom.xml"
 
-# ── Create output directory ───────────────────────────────────────────────────
-mkdir -p "$(dirname "${OUTPUT_GEOJSON}")"
-
 # ── Run the exporter ──────────────────────────────────────────────────────────
 echo "Converting…"
 "${MVN}" -pl navigation-core -q \
   -f "${REPO_ROOT}/pom.xml" \
   exec:java \
   -Dexec.mainClass="com.navigation.core.export.GraphToGeoJson" \
-  -Dexec.args="${INPUT_OSM} ${OUTPUT_GEOJSON}"
+  -Dexec.args="'${INPUT_OSM}' '${OUTPUT_GEOJSON}'"
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 if [ -f "${OUTPUT_GEOJSON}" ]; then

@@ -4,9 +4,25 @@ import com.google.protobuf.InvalidProtocolBufferException;
 import com.navigation.proto.NavigationGraph;
 import com.navigation.service.storage.GraphStore;
 import jakarta.annotation.PreDestroy;
+import org.lmdbjava.CursorIterable;
+import org.lmdbjava.CursorIterable.KeyVal;
+import org.lmdbjava.Dbi;
+import org.lmdbjava.DbiFlags;
+import org.lmdbjava.Env;
+import org.lmdbjava.Txn;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Primary;
+import org.springframework.stereotype.Component;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.Optional;
 import java.util.Set;
 
@@ -23,23 +39,31 @@ import java.util.Set;
  *   <li>Writes are wrapped in a single write transaction for atomicity.</li>
  * </ul>
  *
- * <p><b>To activate:</b> implement the TODO sections below, then add
- * {@code @Component} and {@code @Primary} annotations to this class.
- * The {@link com.navigation.service.storage.InMemoryGraphStore} will
- * automatically deactivate via {@code @ConditionalOnMissingBean}.
+ * <p><b>Implementation notes:</b>
+ * <ul>
+ *   <li>lmdbjava only accepts <em>direct</em> {@link ByteBuffer}s for keys and
+ *       values – {@code ByteBuffer.wrap(byte[])} (heap) is rejected.</li>
+ *   <li>lmdbjava reflects into {@code java.nio.Buffer}; on Java 17+ the JVM
+ *       needs {@code --add-opens java.base/java.nio=ALL-UNNAMED} and
+ *       {@code --add-opens java.base/sun.nio.ch=ALL-UNNAMED} (configured in
+ *       this module's pom.xml for tests, {@code spring-boot:run} and the jar).</li>
+ *   <li>{@link #load} parses the protobuf straight from the memory-mapped
+ *       buffer inside the read transaction (no intermediate {@code byte[]}).</li>
+ * </ul>
  *
  * <p><b>Dependencies:</b> {@code org.lmdbjava:lmdbjava} is already declared in
  * {@code pom.xml}.
  */
+@Component
+@Primary
 public class LmdbGraphStore implements GraphStore {
 
     private static final Logger log = LoggerFactory.getLogger(LmdbGraphStore.class);
+    private static final String DB_NAME = "graphs";
 
     private final LmdbConfig config;
-
-    // TODO: declare LMDB environment and database handle fields here
-    //   private Env<ByteBuffer> env;
-    //   private Dbi<ByteBuffer> db;
+    private Env<ByteBuffer> env;
+    private Dbi<ByteBuffer> db;
 
     public LmdbGraphStore(LmdbConfig config) {
         this.config = config;
@@ -49,89 +73,86 @@ public class LmdbGraphStore implements GraphStore {
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
     private void openEnvironment() {
-        // TODO: open LMDB environment
-        //   Path dbPath = Path.of(config.getPath());
-        //   Files.createDirectories(dbPath);
-        //   env = Env.create()
-        //       .setMapSize(config.getMapSizeBytes())
-        //       .setMaxDbs(config.getMaxDbs())
-        //       .open(dbPath.toFile());
-        //   db = env.openDbi("graphs", DbiFlags.MDB_CREATE);
-        log.warn("LmdbGraphStore: openEnvironment() is not yet implemented");
+        Path dbPath = Path.of(config.getPath());
+        try {
+            Files.createDirectories(dbPath);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Cannot create LMDB directory " + dbPath, e);
+        }
+        env = Env.create()
+                .setMapSize(config.getMapSizeBytes())
+                .setMaxDbs(config.getMaxDbs())
+                .open(dbPath.toFile());
+        db = env.openDbi(DB_NAME, DbiFlags.MDB_CREATE);
+        log.info("LMDB environment opened at {} (map size {} bytes)",
+                dbPath.toAbsolutePath(), config.getMapSizeBytes());
     }
 
     @PreDestroy
     public void close() {
-        // TODO: close LMDB database and environment
-        //   if (db  != null) db.close();
-        //   if (env != null) env.close();
-        log.info("LmdbGraphStore: close() called");
+        if (db  != null) db.close();
+        if (env != null) env.close();
+        log.info("LmdbGraphStore closed");
     }
 
     // ── GraphStore ────────────────────────────────────────────────────────────
 
     @Override
     public void save(String regionName, NavigationGraph graph) {
-        // TODO: persist graph to LMDB
-        //   byte[] key   = regionName.getBytes(StandardCharsets.UTF_8);
-        //   byte[] value = graph.toByteArray();
-        //   try (Txn<ByteBuffer> txn = env.txnWrite()) {
-        //       db.put(txn, ByteBuffer.wrap(key), ByteBuffer.wrap(value));
-        //       txn.commit();
-        //   }
-        throw new UnsupportedOperationException("LmdbGraphStore.save() not yet implemented");
+        byte[] value = graph.toByteArray();
+        ByteBuffer val = ByteBuffer.allocateDirect(value.length).put(value).flip();
+        try (Txn<ByteBuffer> txn = env.txnWrite()) {
+            db.put(txn, key(regionName), val);
+            txn.commit();
+        }
+        log.debug("Saved graph '{}' to LMDB ({} bytes)", regionName, value.length);
     }
 
     @Override
     public Optional<NavigationGraph> load(String regionName) {
-        // TODO: read graph from LMDB
-        //   byte[] key = regionName.getBytes(StandardCharsets.UTF_8);
-        //   try (Txn<ByteBuffer> txn = env.txnRead()) {
-        //       ByteBuffer val = db.get(txn, ByteBuffer.wrap(key));
-        //       if (val == null) return Optional.empty();
-        //       byte[] bytes = new byte[val.remaining()];
-        //       val.get(bytes);
-        //       return Optional.of(NavigationGraph.parseFrom(bytes));
-        //   } catch (InvalidProtocolBufferException e) {
-        //       throw new StorageException("Corrupt graph data for region: " + regionName, e);
-        //   }
-        throw new UnsupportedOperationException("LmdbGraphStore.load() not yet implemented");
+        try (Txn<ByteBuffer> txn = env.txnRead()) {
+            ByteBuffer val = db.get(txn, key(regionName));
+            if (val == null) return Optional.empty();
+            // val points into the memory map and is only valid inside this txn,
+            // so parse before the transaction closes.
+            return Optional.of(NavigationGraph.parseFrom(val));
+        } catch (InvalidProtocolBufferException e) {
+            throw new IllegalStateException("Corrupt graph data for region: " + regionName, e);
+        }
     }
 
     @Override
     public boolean exists(String regionName) {
-        // TODO: check for key presence without loading the full value
-        //   byte[] key = regionName.getBytes(StandardCharsets.UTF_8);
-        //   try (Txn<ByteBuffer> txn = env.txnRead()) {
-        //       return db.get(txn, ByteBuffer.wrap(key)) != null;
-        //   }
-        throw new UnsupportedOperationException("LmdbGraphStore.exists() not yet implemented");
+        try (Txn<ByteBuffer> txn = env.txnRead()) {
+            return db.get(txn, key(regionName)) != null;
+        }
     }
 
     @Override
     public void delete(String regionName) {
-        // TODO: delete key from LMDB
-        //   byte[] key = regionName.getBytes(StandardCharsets.UTF_8);
-        //   try (Txn<ByteBuffer> txn = env.txnWrite()) {
-        //       db.delete(txn, ByteBuffer.wrap(key));
-        //       txn.commit();
-        //   }
-        throw new UnsupportedOperationException("LmdbGraphStore.delete() not yet implemented");
+        try (Txn<ByteBuffer> txn = env.txnWrite()) {
+            db.delete(txn, key(regionName));
+            txn.commit();
+        }
     }
 
     @Override
     public Set<String> listRegions() {
-        // TODO: cursor-scan all keys in the "graphs" database
-        //   Set<String> regions = new LinkedHashSet<>();
-        //   try (Txn<ByteBuffer> txn = env.txnRead();
-        //        CursorIterable<ByteBuffer> it = db.iterate(txn)) {
-        //       for (KeyVal<ByteBuffer> kv : it) {
-        //           byte[] keyBytes = new byte[kv.key().remaining()];
-        //           kv.key().get(keyBytes);
-        //           regions.add(new String(keyBytes, StandardCharsets.UTF_8));
-        //       }
-        //   }
-        //   return Collections.unmodifiableSet(regions);
-        throw new UnsupportedOperationException("LmdbGraphStore.listRegions() not yet implemented");
+        Set<String> regions = new LinkedHashSet<>();
+        try (Txn<ByteBuffer> txn = env.txnRead();
+             CursorIterable<ByteBuffer> it = db.iterate(txn)) {
+            for (KeyVal<ByteBuffer> kv : it) {
+                regions.add(StandardCharsets.UTF_8.decode(kv.key()).toString());
+            }
+        }
+        return Collections.unmodifiableSet(regions);
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    /** LMDB keys must be direct buffers (max 511 bytes by default). */
+    private static ByteBuffer key(String regionName) {
+        byte[] bytes = regionName.getBytes(StandardCharsets.UTF_8);
+        return ByteBuffer.allocateDirect(bytes.length).put(bytes).flip();
     }
 }

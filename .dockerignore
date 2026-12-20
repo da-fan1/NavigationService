@@ -1,0 +1,9 @@
+# The build context is the repo root; only the Maven modules are needed.
+.git
+**/target
+data
+output
+**/.env
+**/.DS_Store
+.idea
+.vscode

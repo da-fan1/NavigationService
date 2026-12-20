@@ -57,12 +57,39 @@
         </dependency>
     </dependencies>
 
+    <properties>
+        <!-- lmdbjava reads java.nio.Buffer.address via reflection; required on Java 17+ -->
+        <lmdb.jvm.opens>--add-opens java.base/java.nio=ALL-UNNAMED --add-opens java.base/sun.nio.ch=ALL-UNNAMED</lmdb.jvm.opens>
+    </properties>
+
     <build>
         <plugins>
+            <!-- unit tests -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <argLine>${lmdb.jvm.opens}</argLine>
+                </configuration>
+            </plugin>
+            <!-- `java -jar navigation-service.jar` honours Add-Opens from the manifest -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <configuration>
+                    <archive>
+                        <manifestEntries>
+                            <Add-Opens>java.base/java.nio java.base/sun.nio.ch</Add-Opens>
+                        </manifestEntries>
+                    </archive>
+                </configuration>
+            </plugin>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
+                    <!-- ./mvnw spring-boot:run -->
+                    <jvmArguments>${lmdb.jvm.opens}</jvmArguments>
                     <excludes>
                         <exclude>
                             <groupId>org.projectlombok</groupId>
