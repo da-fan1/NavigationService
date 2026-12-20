@@ -543,7 +543,7 @@ kubectl apply -f map-converter/k8s/job-indexed.yaml
 To add a city:
 
 1. add its bounding box to `city_bbox()` in `scripts/fetch-osm.sh` and run
-   `./scripts/fetch-osm.sh --upload "s3://$BUCKET/raw/"` (existing files are skipped);
+   `./scripts/fetch-osm.sh --upload "s3://$BUCKET/raw/"` (cities already in `data/` are not downloaded again);
 2. add the name to `regions.txt` in `configmap.yaml` and re-apply the ConfigMap;
 3. set `completions` in `job-indexed.yaml` to the new number of regions – it is
    not derived from `regions.txt` automatically;
